@@ -2,7 +2,7 @@
 hmm.py
 ------
 Hidden Markov Model with:
-  - Baum-Welch (EM) training
+  - Baum-Welch (EM) training  (supports multiple random restarts)
   - Viterbi decoding
 
 Scenario: Student Energy Level HMM
@@ -30,28 +30,27 @@ class HMM:
     ----------
     n_states   : number of hidden states
     n_obs      : number of distinct observation symbols
-    random_seed: for reproducibility of random initialization
+    random_seed: for reproducibility of random initialisation
     """
 
     def __init__(self, n_states: int, n_obs: int, random_seed: int = 42):
         self.n_states = n_states
         self.n_obs    = n_obs
-        rng = np.random.default_rng(random_seed)
+        self._seed    = random_seed
+        self._init_params(random_seed)
 
-        # Random initialisation — Baum-Welch will train these
-        # toward the true handcrafted values
+    def _init_params(self, seed: int):
+        """Randomly initialise π, A, B from a given seed."""
+        rng = np.random.default_rng(seed)
 
-        # π  — initial state distribution, shape (n_states,)
-        pi       = rng.random(n_states)
-        self.pi  = pi / pi.sum()
+        pi      = rng.random(self.n_states)
+        self.pi = pi / pi.sum()
 
-        # A  — transition matrix, shape (n_states × n_states)
-        A       = rng.random((n_states, n_states))
-        self.A  = A / A.sum(axis=1, keepdims=True)
+        A      = rng.random((self.n_states, self.n_states))
+        self.A = A / A.sum(axis=1, keepdims=True)
 
-        # B  — emission matrix, shape (n_states × n_obs)
-        B       = rng.random((n_states, n_obs))
-        self.B  = B / B.sum(axis=1, keepdims=True)
+        B      = rng.random((self.n_states, self.n_obs))
+        self.B = B / B.sum(axis=1, keepdims=True)
 
     # ------------------------------------------------------------------
     # Viterbi Algorithm
@@ -77,38 +76,35 @@ class HMM:
         T = len(obs_seq)
         S = self.n_states
 
-        # Log-space (epsilon avoids log(0))
         log_pi = np.log(self.pi + 1e-300)
         log_A  = np.log(self.A  + 1e-300)
         log_B  = np.log(self.B  + 1e-300)
 
-        # delta[t, i] = best log-prob of any path ending in state i at time t
         delta = np.full((T, S), -np.inf)
-        # psi[t, i]   = which previous state led to that best path
         psi   = np.zeros((T, S), dtype=int)
 
-        # --- Step 1: Initialisation ---
+        # Step 1: Initialisation
         delta[0] = log_pi + log_B[:, obs_seq[0]]
 
-        # --- Step 2: Recursion ---
+        # Step 2: Recursion
         for t in range(1, T):
             for j in range(S):
-                scores      = delta[t - 1] + log_A[:, j]   # score from every state i → j
-                psi[t, j]   = np.argmax(scores)             # best predecessor state
+                scores      = delta[t - 1] + log_A[:, j]
+                psi[t, j]   = np.argmax(scores)
                 delta[t, j] = scores[psi[t, j]] + log_B[j, obs_seq[t]]
 
-        # --- Step 3: Termination ---
+        # Step 3: Termination
         best_path        = [0] * T
         best_path[T - 1] = int(np.argmax(delta[T - 1]))
 
-        # --- Step 4: Backtracking ---
+        # Step 4: Backtracking
         for t in range(T - 2, -1, -1):
             best_path[t] = psi[t + 1, best_path[t + 1]]
 
         return best_path
 
     # ------------------------------------------------------------------
-    # Forward Algorithm  (internal — used by Baum-Welch)
+    # Forward / Backward  (internal — used by Baum-Welch)
     # ------------------------------------------------------------------
     def _forward(self, obs_seq: list[int]) -> np.ndarray:
         T     = len(obs_seq)
@@ -118,9 +114,6 @@ class HMM:
             alpha[t] = (alpha[t - 1] @ self.A) * self.B[:, obs_seq[t]]
         return alpha
 
-    # ------------------------------------------------------------------
-    # Backward Algorithm  (internal — used by Baum-Welch)
-    # ------------------------------------------------------------------
     def _backward(self, obs_seq: list[int]) -> np.ndarray:
         T    = len(obs_seq)
         beta = np.zeros((T, self.n_states))
@@ -130,20 +123,16 @@ class HMM:
         return beta
 
     # ------------------------------------------------------------------
-    # Baum-Welch (EM) Training
+    # Single Baum-Welch run  (returns final log-likelihood)
     # ------------------------------------------------------------------
-    def fit(self, sequences: list[list[int]], n_iter: int = 100, tol: float = 1e-4):
-        """
-        Train the HMM on a list of observation sequences using
-        the Baum-Welch Expectation-Maximization algorithm.
-
-        Parameters
-        ----------
-        sequences : list of observation sequences (each a list of ints)
-        n_iter    : max EM iterations
-        tol       : early stop if log-likelihood improvement < tol
-        """
+    def _baum_welch(
+        self,
+        sequences: list[list[int]],
+        n_iter: int,
+        tol: float,
+    ) -> float:
         prev_ll = -np.inf
+        total_ll = -np.inf
 
         for _ in range(n_iter):
             pi_num = np.zeros(self.n_states)
@@ -157,17 +146,14 @@ class HMM:
                 T     = len(obs_seq)
                 alpha = self._forward(obs_seq)
                 beta  = self._backward(obs_seq)
-
-                ll = alpha[T - 1].sum()
+                ll    = alpha[T - 1].sum()
                 if ll == 0:
                     continue
                 total_ll += np.log(ll + 1e-300)
 
-                # gamma[t, i] = P(state=i at t | all observations, model)
                 gamma  = alpha * beta
                 gamma /= gamma.sum(axis=1, keepdims=True) + 1e-300
 
-                # xi[t, i, j] = P(state=i at t AND state=j at t+1 | obs, model)
                 xi = np.zeros((T - 1, self.n_states, self.n_states))
                 for t in range(T - 1):
                     denom = (
@@ -191,7 +177,6 @@ class HMM:
                     B_num[:, k] += gamma[mask].sum(axis=0)
                 B_den += gamma.sum(axis=0)
 
-            # M-step: update parameters
             self.pi = pi_num / (pi_num.sum() + 1e-300)
             self.A  = A_num  / (A_den[:, None] + 1e-300)
             self.B  = B_num  / (B_den[:, None] + 1e-300)
@@ -199,5 +184,53 @@ class HMM:
             if abs(total_ll - prev_ll) < tol:
                 break
             prev_ll = total_ll
+
+        return total_ll
+
+    # ------------------------------------------------------------------
+    # fit() — Baum-Welch with multiple random restarts
+    # ------------------------------------------------------------------
+    def fit(
+        self,
+        sequences:  list[list[int]],
+        n_iter:     int = 100,
+        tol:        float = 1e-4,
+        n_restarts: int = 5,
+    ):
+        """
+        Train the HMM using Baum-Welch with multiple random restarts.
+
+        Runs Baum-Welch n_restarts times from different random seeds,
+        then keeps whichever run achieved the highest log-likelihood.
+        This dramatically reduces the chance of getting stuck in a
+        bad local optimum.
+
+        Parameters
+        ----------
+        sequences   : list of observation sequences
+        n_iter      : max EM iterations per restart
+        tol         : early-stop threshold
+        n_restarts  : how many independent random restarts to try
+        """
+        best_ll     = -np.inf
+        best_pi     = self.pi.copy()
+        best_A      = self.A.copy()
+        best_B      = self.B.copy()
+
+        for r in range(n_restarts):
+            # Re-initialise from a different seed each restart
+            self._init_params(self._seed * 100 + r)
+            ll = self._baum_welch(sequences, n_iter, tol)
+
+            if ll > best_ll:
+                best_ll = ll
+                best_pi = self.pi.copy()
+                best_A  = self.A.copy()
+                best_B  = self.B.copy()
+
+        # Keep the best parameters found
+        self.pi = best_pi
+        self.A  = best_A
+        self.B  = best_B
 
         return self

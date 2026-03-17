@@ -47,13 +47,17 @@ A  — Transition matrix   (row = current state, col = next state)
 -----------------------------------------------------------------------
 B  — Emission matrix   (row = state, col = observation symbol)
 -----------------------------------------------------------------------
-  A Low Energy student mostly sleeps or gets distracted.
-  A High Energy student mostly participates or takes notes.
+  Each state now has a DISTINCT signature to make states separable:
+    Low Energy    → mostly sleeps       (0.70)
+    Medium Energy → mostly takes notes  (0.55)
+    High Energy   → mostly participates (0.65)
+
+  This reduces emission overlap so Viterbi can reliably tell states apart.
 
               Sleep  Dist  Notes  Part
-  Low      [  0.60,  0.30,  0.07,  0.03  ]
-  Medium   [  0.10,  0.30,  0.40,  0.20  ]
-  High     [  0.05,  0.10,  0.35,  0.50  ]
+  Low      [  0.70,  0.20,  0.07,  0.03  ]
+  Medium   [  0.05,  0.20,  0.55,  0.20  ]
+  High     [  0.02,  0.08,  0.25,  0.65  ]
 
 =======================================================================
 """
@@ -73,17 +77,17 @@ TRUE_A = np.array([
 ])
 
 TRUE_B = np.array([
-    [0.60, 0.30, 0.07, 0.03],   # Low Energy    → Sleep, Dist, Notes, Part
-    [0.10, 0.30, 0.40, 0.20],   # Medium Energy → Sleep, Dist, Notes, Part
-    [0.05, 0.10, 0.35, 0.50],   # High Energy   → Sleep, Dist, Notes, Part
+    [0.70, 0.20, 0.07, 0.03],   # Low Energy    → Sleep, Dist, Notes, Part
+    [0.05, 0.20, 0.55, 0.20],   # Medium Energy → Sleep, Dist, Notes, Part
+    [0.02, 0.08, 0.25, 0.65],   # High Energy   → Sleep, Dist, Notes, Part
 ])
 
 # Human-readable labels (used in evaluate.py for pretty printing)
 STATE_NAMES = ["Low Energy", "Medium Energy", "High Energy"]
 OBS_NAMES   = ["Sleeps", "Distracted", "Takes Notes", "Participates"]
 
-N_STATES = len(TRUE_PI)          # 3
-N_OBS    = TRUE_B.shape[1]       # 4
+N_STATES = len(TRUE_PI)       # 3
+N_OBS    = TRUE_B.shape[1]    # 4
 
 
 # -----------------------------------------------------------------------
@@ -91,11 +95,11 @@ N_OBS    = TRUE_B.shape[1]       # 4
 # -----------------------------------------------------------------------
 
 def generate_sequence(
-    pi: np.ndarray,
-    A:  np.ndarray,
-    B:  np.ndarray,
+    pi:     np.ndarray,
+    A:      np.ndarray,
+    B:      np.ndarray,
     length: int,
-    rng: np.random.Generator,
+    rng:    np.random.Generator,
 ) -> tuple[list[int], list[int]]:
     """
     Sample one (observation, hidden-state) sequence from the given HMM.
@@ -110,12 +114,10 @@ def generate_sequence(
 
     state_seq, obs_seq = [], []
 
-    # Sample starting state from π
     current = int(rng.choice(n_states, p=pi))
     state_seq.append(current)
     obs_seq.append(int(rng.choice(n_obs, p=B[current])))
 
-    # Walk forward through the chain
     for _ in range(length - 1):
         current = int(rng.choice(n_states, p=A[current]))
         state_seq.append(current)
