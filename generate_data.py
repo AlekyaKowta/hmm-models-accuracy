@@ -1,101 +1,136 @@
 """
 generate_data.py
 ----------------
-Generate synthetic observation + hidden-state sequences from a
-*true* HMM with known parameters.  Used to verify Viterbi accuracy.
+Defines the hand-crafted "true" HMM for the Student Energy scenario,
+then generates observation + hidden-state sequences from it.
+
+WHY hand-crafted?
+-----------------
+To measure Viterbi accuracy we need to know the TRUE hidden states.
+In real life you never know them — that's the whole point of HMMs.
+So we define a model ourselves, generate sequences from it (so we
+know the true states by construction), then test Viterbi against them.
+
+=======================================================================
+SCENARIO: Student Energy Level HMM
+=======================================================================
+
+HIDDEN STATES  (things we cannot directly observe):
+  0 = Low Energy
+  1 = Medium Energy
+  2 = High Energy
+
+OBSERVATIONS   (things we CAN observe in class):
+  0 = Sleeps in class
+  1 = Distracted / on phone
+  2 = Takes notes
+  3 = Actively participates
+
+-----------------------------------------------------------------------
+π  — Initial state probabilities
+-----------------------------------------------------------------------
+  Most students start the day tired.
+  P(Low)    = 0.6
+  P(Medium) = 0.3
+  P(High)   = 0.1
+
+-----------------------------------------------------------------------
+A  — Transition matrix   (row = current state, col = next state)
+-----------------------------------------------------------------------
+  Energy levels change gradually — you rarely jump from Low to High.
+
+              → Low   Med   High
+  Low      [  0.70,  0.20,  0.10  ]
+  Medium   [  0.20,  0.60,  0.20  ]
+  High     [  0.10,  0.30,  0.60  ]
+
+-----------------------------------------------------------------------
+B  — Emission matrix   (row = state, col = observation symbol)
+-----------------------------------------------------------------------
+  A Low Energy student mostly sleeps or gets distracted.
+  A High Energy student mostly participates or takes notes.
+
+              Sleep  Dist  Notes  Part
+  Low      [  0.60,  0.30,  0.07,  0.03  ]
+  Medium   [  0.10,  0.30,  0.40,  0.20  ]
+  High     [  0.05,  0.10,  0.35,  0.50  ]
+
+=======================================================================
 """
 
 import numpy as np
 
+# -----------------------------------------------------------------------
+# Hand-crafted TRUE HMM parameters
+# -----------------------------------------------------------------------
+
+TRUE_PI = np.array([0.6, 0.3, 0.1])
+
+TRUE_A = np.array([
+    [0.70, 0.20, 0.10],   # from Low    → Low, Med, High
+    [0.20, 0.60, 0.20],   # from Medium → Low, Med, High
+    [0.10, 0.30, 0.60],   # from High   → Low, Med, High
+])
+
+TRUE_B = np.array([
+    [0.60, 0.30, 0.07, 0.03],   # Low Energy    → Sleep, Dist, Notes, Part
+    [0.10, 0.30, 0.40, 0.20],   # Medium Energy → Sleep, Dist, Notes, Part
+    [0.05, 0.10, 0.35, 0.50],   # High Energy   → Sleep, Dist, Notes, Part
+])
+
+# Human-readable labels (used in evaluate.py for pretty printing)
+STATE_NAMES = ["Low Energy", "Medium Energy", "High Energy"]
+OBS_NAMES   = ["Sleeps", "Distracted", "Takes Notes", "Participates"]
+
+N_STATES = len(TRUE_PI)          # 3
+N_OBS    = TRUE_B.shape[1]       # 4
+
+
+# -----------------------------------------------------------------------
+# Sequence generation
+# -----------------------------------------------------------------------
 
 def generate_sequence(
     pi: np.ndarray,
-    A: np.ndarray,
-    B: np.ndarray,
+    A:  np.ndarray,
+    B:  np.ndarray,
     length: int,
     rng: np.random.Generator,
 ) -> tuple[list[int], list[int]]:
     """
-    Sample one (observation, hidden-state) sequence of the given length
-    from an HMM defined by (pi, A, B).
-
-    Parameters
-    ----------
-    pi     : initial-state distribution, shape (n_states,)
-    A      : transition matrix,          shape (n_states, n_states)
-    B      : emission matrix,            shape (n_states, n_obs)
-    length : sequence length
-    rng    : numpy Generator
+    Sample one (observation, hidden-state) sequence from the given HMM.
 
     Returns
     -------
-    obs_seq   : list[int]  — observation symbols
-    state_seq : list[int]  — true hidden states
+    obs_seq   : list of integer observation indices
+    state_seq : list of integer hidden state indices  (the ground truth)
     """
     n_states = len(pi)
-    states   = np.arange(n_states)
     n_obs    = B.shape[1]
-    symbols  = np.arange(n_obs)
 
-    state_seq = []
-    obs_seq   = []
+    state_seq, obs_seq = [], []
 
-    # Sample initial state
-    current = rng.choice(states, p=pi)
-    state_seq.append(int(current))
-    obs_seq.append(int(rng.choice(symbols, p=B[current])))
+    # Sample starting state from π
+    current = int(rng.choice(n_states, p=pi))
+    state_seq.append(current)
+    obs_seq.append(int(rng.choice(n_obs, p=B[current])))
 
-    # Walk the chain
+    # Walk forward through the chain
     for _ in range(length - 1):
-        current = rng.choice(states, p=A[current])
-        state_seq.append(int(current))
-        obs_seq.append(int(rng.choice(symbols, p=B[current])))
+        current = int(rng.choice(n_states, p=A[current]))
+        state_seq.append(current)
+        obs_seq.append(int(rng.choice(n_obs, p=B[current])))
 
     return obs_seq, state_seq
 
 
-def make_true_hmm(n_states: int, n_obs: int, seed: int = 0):
-    """
-    Build a random *ground-truth* HMM with well-separated emissions
-    (so accuracy is meaningfully > chance).
-
-    Returns (pi, A, B) as numpy arrays.
-    """
-    rng = np.random.default_rng(seed)
-
-    # --- Initial distribution ---
-    pi = rng.dirichlet(np.ones(n_states))
-
-    # --- Transition matrix: slightly sticky (self-loops boosted) ---
-    A = np.zeros((n_states, n_states))
-    for i in range(n_states):
-        row = rng.dirichlet(np.ones(n_states) * 0.5)
-        row[i] += 1.0          # boost self-loop
-        A[i] = row / row.sum()
-
-    # --- Emission matrix: each state "prefers" its own cluster of symbols ---
-    B = np.zeros((n_states, n_obs))
-    chunk = max(1, n_obs // n_states)
-    for i in range(n_states):
-        row = rng.dirichlet(np.ones(n_obs) * 0.1)
-        start = i * chunk
-        end   = min(start + chunk, n_obs)
-        row[start:end] += 2.0   # boost preferred symbols
-        B[i] = row / row.sum()
-
-    return pi, A, B
-
-
 def generate_dataset(
-    pi: np.ndarray,
-    A: np.ndarray,
-    B: np.ndarray,
     n_sequences: int,
-    seq_length: int,
-    seed: int = 1,
+    seq_length:  int,
+    seed:        int = 1,
 ) -> tuple[list[list[int]], list[list[int]]]:
     """
-    Generate n_sequences of length seq_length from the given HMM.
+    Generate n_sequences of length seq_length using the hand-crafted HMM.
 
     Returns
     -------
@@ -105,7 +140,7 @@ def generate_dataset(
     rng = np.random.default_rng(seed)
     all_obs, all_states = [], []
     for _ in range(n_sequences):
-        obs, states = generate_sequence(pi, A, B, seq_length, rng)
+        obs, states = generate_sequence(TRUE_PI, TRUE_A, TRUE_B, seq_length, rng)
         all_obs.append(obs)
         all_states.append(states)
     return all_obs, all_states
